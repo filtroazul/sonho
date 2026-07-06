@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#e8dcc4">
+<title>.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400;1,500&family=Caveat:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{width:100%;height:100%;overflow:hidden;background:#140f0a;
+    overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;}
+  /* palco retrato centralizado (tamanho/posição definidos no resize) */
+  #c{display:block;position:fixed;left:0;top:0;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(()=>{
+"use strict";
+/* ============================================================
+   "encontro" — sonho em aquarela. arquivo único, canvas 2D.
+   iphone-first (retrato). O MOTOR está pronto; a ARTE entra
+   pelos slots do objeto ASSETS abaixo (grids ~8fps + fundos
+   aquarela feitos no chatgpt). enquanto a imagem não existe,
+   desenho um quadro rotulado no lugar dela.
+   fonte de verdade da história e da lista de assets: PROJETO.md
+   ============================================================ */
+
+const cv=document.getElementById('c');
+const ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1;               // W,H = área de jogo (palco retrato)
+let PX=0,PY=0,winW=0,winH=0;     // palco centralizado dentro da janela cheia
+
+/* ============================================================
+   ASSETS  — troque os src pelos teus arquivos (pasta img/).
+   bg     : fundo aquarela largo (rola em parallax)
+   grid   : folha de sprites (frames em UMA linha) rodando a fps
+   quando não carrega, aparece um quadro tracejado com o rótulo.
+   ============================================================ */
+const ASSETS={
+  // ---- fundo animado (folha 6 frames: sol/nuvens/capim se mexendo) ----
+  horizonte: { src:'img/horizonte.png', frames:6, fw:362, fh:724, fps:3, label:'FUNDO horizonte animado (6 frames)' },
+  campo:     { src:'img/campo.png',     kind:'bg', label:'FUNDO campo de girassóis (rola)' },
+  chale:     { src:'img/chale.png',     frames:1, fw:593, fh:574, fps:0, label:'chalé (sprite)' },
+
+  // ---- grids (folha de frames numa linha) ----
+  carro:       { src:'img/carro.png',        frames:8, fw:271, fh:724, fps:8, label:'GRID carro vermelho (pai+2 crianças, rodas)' },
+  familia:     { src:'img/familia.png',      frames:6, fw:320, fh:360, fps:8, label:'GRID família descendo do carro' },
+  meninas_anda:{ src:'img/meninas_anda.png', frames:6, fw:240, fh:300, fps:8, label:'GRID 2 meninas andando p/ casa' },
+  pai_anda:    { src:'img/pai_anda.png',     frames:8, fw:271, fh:276, fps:8, label:'GRID pai andando (perfil, olha p/ esquerda)' },
+  // pai_parado: reaproveita um frame do pai_anda (respiro no código) — sem arquivo próprio
+  girassois:   { src:'img/girassois.png',    frames:6, fw:362, fh:523, fps:0, label:'girassóis (6 variantes; balança por código)' },
+  ela_idle:    { src:'img/ela_idle.png',     frames:12, fw:185, fh:333, fps:8, label:'GRID ela — vestido azul esvoaçando (12f)' },
+  ela_vira:    { src:'img/ela_vira.png',     frames:11, fw:173, fh:307, fps:8, label:'GRID ela — virando pra você (11f)' },
+  maos_dadas:  { src:'img/maos_dadas.png',   frames:6, fw:362, fh:417, fps:8, label:'casal de mãos dadas (6f)' },
+};
+
+/* ---------- loader de sprites ---------- */
+function Sprite(spec){
+  this.spec=spec; this.ok=false;
+  this.fw=spec.fw||100; this.fh=spec.fh||100;
+  const im=new Image();
+  im.onload=()=>{ this.ok=true;
+    const f=spec.frames||1;                  // fatia pelo tamanho REAL da imagem
+    this.fw=im.naturalWidth/f; this.fh=im.naturalHeight; };
+  im.src=spec.src;
+  this.img=im;
+}
+Sprite.prototype.frameAt=function(t){
+  const f=this.spec.frames||1;
+  return Math.floor((t||0)*(this.spec.fps||8))%f;
+};
+// desenha com uma ALTURA-alvo na tela (não depende do tamanho bruto do PNG)
+Sprite.prototype.drawH=function(x,y,targetH,opt){ this.draw(x,y,targetH/this.fh,opt); };
+// desenha (âncora = base-centro). fixedFrame p/ travar um quadro.
+Sprite.prototype.draw=function(x,y,scale,opt){
+  opt=opt||{};
+  const s=this.spec, fw=this.fw, fh=this.fh;
+  const dw=fw*scale, dh=fh*scale;
+  if(!this.ok){ placeholder(x-dw/2,y-dh,dw,dh,s.label,s.frames); return; }
+  const fi=(opt.frame!=null)?opt.frame:this.frameAt(opt.t!=null?opt.t:S.t);
+  ctx.save(); ctx.translate(x,y);
+  if(opt.flip) ctx.scale(-1,1);
+  if(opt.alpha!=null) ctx.globalAlpha=opt.alpha;
+  ctx.drawImage(this.img, fi*fw,0,fw,fh, -dw/2,-dh, dw,dh);
+  ctx.restore();
+};
+// quadro rotulado no lugar da arte que ainda não existe
+function placeholder(x,y,w,h,label,frames){
+  ctx.save();
+  ctx.setLineDash([7,6]); ctx.lineWidth=1.6; ctx.strokeStyle='rgba(90,70,50,0.55)';
+  ctx.fillStyle='rgba(210,190,160,0.35)';
+  ctx.beginPath(); ctx.rect(x,y,w,h); ctx.fill(); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle='rgba(70,55,40,0.8)'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  const fs=clamp(Math.min(w,h)*0.10,11,18);
+  ctx.font="500 "+fs+"px 'Cormorant Garamond',serif";
+  wrapFill(label||'arte', x+w/2, y+h/2-fs*0.4, w*0.88, fs*1.15);
+  if(frames&&frames>1){ ctx.globalAlpha=0.6; ctx.font="italic "+(fs*0.8)+"px 'Cormorant Garamond',serif";
+    ctx.fillText(frames+' frames · '+((ASSETS._fpsHint)||8)+'fps', x+w/2, y+h-fs*1.1); }
+  ctx.restore();
+}
+function wrapFill(text,cx,cy,maxW,lh){
+  const words=text.split(' '); let line='',lines=[];
+  for(const w of words){ const t=line?line+' '+w:w; if(ctx.measureText(t).width>maxW&&line){lines.push(line);line=w;}else line=t; }
+  if(line)lines.push(line);
+  let y=cy-(lines.length-1)*lh/2; for(const l of lines){ctx.fillText(l,cx,y);y+=lh;}
+}
+
+// instancia os sprites
+const SP={};
+for(const k in ASSETS){ if(ASSETS[k].kind!=='bg') SP[k]=new Sprite(ASSETS[k]); }
+const BG={};
+for(const k in ASSETS){ if(ASSETS[k].kind==='bg') BG[k]=new Sprite(ASSETS[k]); }
+
+/* ---------- desenha um fundo largo (parallax) ---------- */
+function drawBG(name, camX, factor, opt){
+  opt=opt||{}; const sp=BG[name]; const f=factor||1;
+  if(!sp||!sp.ok){
+    // enquanto não há aquarela: céu de sonho + rótulo discreto
+    dreamSky(opt.tintTop,opt.tintBot);
+    ctx.save(); ctx.globalAlpha=0.5; ctx.fillStyle='rgba(70,55,40,0.7)';
+    ctx.textAlign='center'; ctx.font="italic "+(14*relScale())+"px 'Cormorant Garamond',serif";
+    ctx.fillText('['+(ASSETS[name]?ASSETS[name].label:name)+']', W*0.5, H*0.5);
+    ctx.restore();
+    return;
+  }
+  const iw=sp.img.naturalWidth, ih=sp.img.naturalHeight;
+  const sc=H/ih;                       // preenche a altura
+  const dw=iw*sc;
+  let ox=(-camX*f)%dw; if(ox>0)ox-=dw;  // rola e repete horizontalmente
+  ctx.save(); if(opt.alpha!=null)ctx.globalAlpha=opt.alpha;
+  for(let x=ox;x<W;x+=dw){ ctx.drawImage(sp.img,0,0,iw,ih, x,0,dw,H); }
+  ctx.restore();
+}
+// fundo ANIMADO (folha de frames) cobrindo a tela inteira
+let bgMap={oy:0,dh:H};                         // p/ mapear frações do fundo -> y na tela
+function drawAnimBG(key){
+  const sp=SP[key];
+  if(!sp||!sp.ok){ dreamSky(); bgMap={oy:0,dh:H}; return; }
+  const fw=sp.fw, fh=sp.fh, fi=sp.frameAt(S.t);
+  const scale=Math.max(W/fw, H/fh);           // cobre (cover)
+  const dw=fw*scale, dh=fh*scale, oy=(H-dh)/2;
+  ctx.drawImage(sp.img, fi*fw,0,fw,fh, (W-dw)/2,oy, dw,dh);
+  bgMap={oy,dh};                              // guarda o enquadramento real do fundo
+}
+// y na tela de uma fração vertical do FUNDO (0=topo do frame, 1=base)
+function bgY(frac){ return bgMap.oy + frac*bgMap.dh; }
+const ROAD_FRAC=0.90;                          // onde fica a estrada (chão) dentro do frame do horizonte
+const CAMPO_GROUND=0.94;                        // chão de terra no campo.png (onde os personagens pisam)
+// fundo largo ESTÁTICO que rola em parallax (preenche a altura; imagem larga = não precisa tilear)
+function drawScrollBG(key, camX, parallax){
+  const sp=BG[key];
+  if(!sp||!sp.ok){ dreamSky(); bgMap={oy:0,dh:H}; return; }
+  const iw=sp.img.naturalWidth, ih=sp.img.naturalHeight;
+  const scale=H/ih, dw=iw*scale;               // preenche a altura exatamente
+  let ox=clamp(-camX*parallax, W-dw, 0);       // rola, sem passar das beiradas
+  ctx.drawImage(sp.img, 0,0,iw,ih, ox,0, dw,H);
+  bgMap={oy:0,dh:H};
+}
+function dreamSky(top,bot){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0, top||'#bcd0e6');
+  g.addColorStop(0.55,'#e9e0cf');
+  g.addColorStop(1, bot||'#e7cf9e');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+}
+
+/* ============================================================
+   TEXTOS — rascunhos no teu tom. troque à vontade (PROJETO.md).
+   caption = linha curta que flutua no ar e some sozinha.
+   bloco   = passagem maior; espera um toque pra prosseguir.
+   ============================================================ */
+const CAPTIONS={
+  estrada:[ "um sonho.", "um sonho que talvez ninguém mais tenha o privilégio de ter." ],
+  chegada:[ "talvez possa parecer bobo aos maiores sonhadores que já passaram pelo planeta, mas consigo deslumbrar um sonho de te ver num futuro sem preocupações." ],
+  campo1:[ "num lugar que um dia possa ser chamado de nostalgico, em que depois de tanto ralar você possa finalmente descansar." ],
+  campo3:[ "aonde acordar cedo seja até um privilégio ao seu lado, onde você finalmente se sinta realizada." ],
+  campo4:[ "e aquilo que um dia você chamou de caminho cumprido se realize, seja em todas as áreas da sua vida." ],
+  campo2:[ "afinal até os vastos girassois que giram a cabeça em direção ao sol, viraram em direção a você. porque eles também tem esse pressentimento sobre as suas rédeas futuras." ],
+  // encontro: textos repartidos, flutuando em cima, cena sempre visível
+  elaFala:[
+    "e é de você que eu tô falando.",
+    "como uma safira irreconhecível no meio do campo, se destacando de forma custumeira. mas... você ser bonita e chamativa é a coisa menos interessante que há em você.",
+    "talvez o divino tenha feito tantos rascunhos de você até agora com um ótimo propósito, porque te vendo agora consigo ver que você deixou de ser qualquer rascunho e se tornou uma obra.",
+  ],
+  viraFala:[
+    "morena, de cabelos próprios que athenas de olympus tentou imitar mas não conseguiu...",
+    "ovídio contou de uma moça que de tanto mirar a luz, virou girassol, condenada a seguir o sol pra sempre.",
+    "você fez diferente. carregou noite atrás de noite nas costas e ainda assim floresceu virada pra frente e cumpriu a profícia de ovídio.",
+    "e quem diria que muita da sua teimosia realmente fez valer a pena? eu me orgulho de cada centelha do que você vem moldando.",
+    "eu sei dos capítulos que doeram, os que ninguém leu e os que só você atravessou no escuro até sozinha.",
+    "e por isso rezo todo dia que o teu amanhã fique tão bonito que envergonhe cada um deles. e melhor ainda, que eu participe das suas diversas alegrias.",
+    "que a alegria te chegue sempre um tamanho maior que a tristeza, e as vitórias te venham em fila atrás da outra.",
+    "e se um dia parecer sonho bom demais pra ser verdade, lembra de agora. um sonho. e assim como o meu, esse sonho virando pra você foi o que eu tive.",
+  ],
+};
+const BLOCOS={
+  ela:
+"em que no fim do campo, havia você.\n\n"+
+"de vestido azul que rouba até a cena do próprio céu em um dia ensolarado. o vento te rascunha e te apaga mil vezes por segundo, e mesmo assim nenhuma versão sua sai errada.",
+  vira:
+"morena, de cabelos longos que o campo inteiro tenta imitar e não consegue.\n\n"+
+"ovídio conta de uma moça que, de tanto mirar a luz, virou girassol, condenada a seguir o sol pra sempre. você fez diferente. carregou noite atrás de noite nas costas e ainda assim escolheu abrir virada pra frente, teimosa, como quem não pede licença pra existir bonita.\n\n"+
+"eu sei dos capítulos que doeram, os que ninguém leu, os que só você atravessou no escuro. por isso te faço um pedido quase de reza: que o teu amanhã fique tão bonito que envergonhe cada um deles. que a alegria te chegue sempre um tamanho maior que a tristeza, e que as vitórias te venham em fila, do jeito que só quem é inteira e bonita assim merece.\n\n"+
+"e se um dia parecer sonho bom demais pra ser verdade, lembra de agora. um sonho. e você, no meio dele, se virando pra mim."
+};
+
+/* ---------- util ---------- */
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const ease=t=>t*t*(3-2*t);
+const TAU=Math.PI*2;
+function hash(n){n=(n^61)^(n>>>16);n=n+(n<<3);n=n^(n>>>4);n=Math.imul(n,0x27d4eb2d);n=n^(n>>>15);return((n>>>0)%100000)/100000;}
+
+/* ---------- vento (sopro global) ---------- */
+function wind(x){ return Math.sin(S.t*0.9 + x*0.012)*1 + Math.sin(S.t*2.1 + x*0.03)*0.4; }
+
+/* ============================================================
+   ÁUDIO (musica.mp3 opcional + colchão sintetizado de sonho)
+   ============================================================ */
+let audio=null,actx=null,muted=false,fbOn=false;
+function startAudio(){
+  try{
+    audio=new Audio('musica.mp3'); audio.loop=true; audio.preload='auto'; audio.volume=0;
+    const p=audio.play(); if(p&&p.catch)p.catch(synth);
+    let v=0; const fi=setInterval(()=>{v=Math.min(0.8,v+0.03);if(audio)audio.volume=muted?0:v;if(v>=0.8)clearInterval(fi);},90);
+    audio.addEventListener('error',synth,{once:true});
+  }catch(e){ synth(); }
+}
+function synth(){
+  if(fbOn)return; fbOn=true;
+  try{
+    actx=new (window.AudioContext||window.webkitAudioContext)();
+    const g=actx.createGain(); g.gain.value=muted?0:0.05; g.connect(actx.destination);
+    const lp=actx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=680; lp.connect(g);
+    [130.8,196,261.6].forEach((f,i)=>{
+      const o=actx.createOscillator(); o.type='sine'; o.frequency.value=f;
+      const og=actx.createGain(); og.gain.value=0.5/(i+1); o.connect(og); og.connect(lp); o.start();
+      const lfo=actx.createOscillator(); lfo.frequency.value=0.05+i*0.02;
+      const lg=actx.createGain(); lg.gain.value=3; lfo.connect(lg); lg.connect(o.frequency); lfo.start();
+    });
+    window._amb=g;
+  }catch(e){}
+}
+function setMute(m){ muted=m; if(audio)audio.volume=m?0:0.8; if(window._amb)window._amb.gain.value=m?0:0.05; }
+
+/* ============================================================
+   ESTADO / HISTÓRIA
+   ============================================================ */
+const S={
+  phase:'start', t:0,
+  scroll:0,              // deslocamento do mundo (px)
+  drive:0, driveHold:false, // velocidade do carro no trecho estrada
+  walkDir:0, canWalk:false, // -1/0/1 no trecho a pé
+  paiX:0, paiDir:1, paiMoving:false,
+  anchor:0,
+  fade:0, fadeDir:0,     // transição branca (0..1)
+  caption:null,          // {lines,i,t,alpha}
+  block:null,            // {full,shown,total,lines,done,onProceed,...}
+  started:false,
+  // roteiro da chegada
+  arrive:{t:0, step:0},
+  she:{x:0, revealed:false, turned:false, turnT:0}
+};
+
+function relScale(){ return Math.min(W, H*0.62)/390; }
+const WALK_SPEED=92;
+const D_ELA=1250;               // distância a pé até ela aparecer (caminhada mais longa)
+
+/* ---------- fases ---------- */
+function begin(){
+  if(S.started)return; S.started=true; startAudio();
+  S.phase='drive'; S.scroll=0; S.drive=0;
+}
+function toFade(next){ S.fadeDir=1; S._afterFade=next; }
+function doFade(dt){
+  if(S.fadeDir>0){ S.fade=clamp(S.fade+dt*1.4,0,1);
+    if(S.fade>=1){ S.fadeDir=-1; if(S._afterFade){S._afterFade();S._afterFade=null;} } }
+  else if(S.fadeDir<0){ S.fade=clamp(S.fade-dt*1.1,0,1); if(S.fade<=0)S.fadeDir=0; }
+}
+
+function showCaption(key, persist){
+  const arr=CAPTIONS[key]; if(!arr)return;
+  S.caption={lines:arr,i:0,shown:0,hold:0,alpha:0,persist:!!persist};
+}
+function showBlock(key,opt){
+  opt=opt||{};
+  S.block={full:BLOCOS[key],shown:0,total:BLOCOS[key].replace(/\n/g,'').length,
+           lines:null,done:false,scroll:0,maxScroll:0,onProceed:opt.onProceed||null,noProceed:!!opt.noProceed};
+  if(opt.lockWalk)S.canWalk=false;
+  wrapBlock();
+}
+function clearBlock(){ S.block=null; }
+
+/* ============================================================
+   TEXTO — bloco (máquina de escrever, toque prossegue)
+   ============================================================ */
+function blockFont(px){ return px+"px 'Cormorant Garamond', Georgia, serif"; }
+function blockFs(){ return clamp(W*0.052,17,26); }
+function wrapBlock(){
+  const b=S.block; if(!b)return;
+  const fs=blockFs(); ctx.font=blockFont(fs);
+  const maxW=Math.min(W*0.84,600);
+  const paras=b.full.split('\n'); const lines=[]; let total=0;
+  for(const p of paras){
+    if(p===''){ lines.push({text:'',cum:total}); continue; }
+    const words=p.split(' '); let cur='';
+    for(const w of words){ const t=cur?cur+' '+w:w;
+      if(ctx.measureText(t).width>maxW&&cur){lines.push({text:cur,cum:total});total+=cur.length;cur=w;}
+      else cur=t; }
+    if(cur){lines.push({text:cur,cum:total});total+=cur.length;}
+  }
+  b.lines=lines; b._fs=fs; b._lh=fs*1.7;
+  b._top=H*0.30; b._bot=H*0.80;
+  const ch=lines.length*b._lh;
+  b.maxScroll=Math.max(0,ch-(b._bot-b._top)+b._lh);
+}
+function drawBlock(){
+  const b=S.block; if(!b||!b.lines)return;
+  // painel de sonho semi-translúcido pra leitura
+  ctx.save();
+  const g=ctx.createLinearGradient(0,H*0.22,0,H);
+  g.addColorStop(0,'rgba(244,238,224,0)'); g.addColorStop(0.28,'rgba(244,238,224,0.82)'); g.addColorStop(1,'rgba(244,238,224,0.92)');
+  ctx.fillStyle=g; ctx.fillRect(0,H*0.22,W,H*0.78);
+  const fs=b._fs,lh=b._lh;
+  ctx.beginPath(); ctx.rect(0,b._top-fs,W,b._bot-b._top+fs*1.4); ctx.clip();
+  ctx.font=blockFont(fs); ctx.fillStyle='rgba(40,32,26,0.94)';
+  ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+  let y=b._top+fs-b.scroll;
+  for(const ln of b.lines){
+    if(ln.text!==''){
+      const n=clamp(Math.floor(b.shown-ln.cum),0,ln.text.length);
+      if(n>0) ctx.fillText(ln.text.slice(0,n), W*0.5+(hash(ln.cum|0)-0.5)*1.0, y);
+    }
+    y+=lh;
+  }
+  ctx.restore();
+  // seta prosseguir
+  if(b.done&&!b.noProceed){
+    const yy=H-40*relScale();
+    btns.proceed={x:W*0.5,y:yy,r:34*relScale()};
+    const pulse=0.55+0.35*Math.sin(S.t*3);
+    ctx.save(); ctx.globalAlpha=pulse; ctx.strokeStyle='rgba(40,32,26,0.9)';
+    ctx.lineWidth=2.4*relScale(); ctx.lineCap='round'; ctx.lineJoin='round';
+    ctx.beginPath(); ctx.moveTo(W*0.5-9*relScale(),yy-5*relScale());
+    ctx.lineTo(W*0.5,yy+5*relScale()); ctx.lineTo(W*0.5+9*relScale(),yy-5*relScale()); ctx.stroke();
+    ctx.globalAlpha=0.5; ctx.font="italic "+(14*relScale())+"px 'Cormorant Garamond',serif";
+    ctx.fillStyle='rgba(40,32,26,0.7)'; ctx.textAlign='center';
+    ctx.fillText('prosseguir', W*0.5, yy-22*relScale()); ctx.restore();
+  } else btns.proceed=null;
+}
+function drawCaption(){
+  const c=S.caption; if(!c)return;
+  const fs=clamp(W*0.062, 20, 32);
+  ctx.save();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.font="italic 600 "+fs+"px 'Cormorant Garamond', Georgia, serif";
+  const cx=W*0.5, cy=H*0.26 + Math.sin(S.t*0.7)*2;
+  // quebra a linha INTEIRA em rows (layout fixo, não reflui enquanto digita)
+  const maxW=W*0.84; const words=c.lines[c.i].split(' '); let line='', rows=[];
+  for(const w of words){ const t=line?line+' '+w:w; if(ctx.measureText(t).width>maxW&&line){rows.push(line);line=w;} else line=t; }
+  if(line) rows.push(line);
+  const lh=fs*1.3, blockH=rows.length*lh;
+  ctx.globalAlpha=c.alpha;
+  // faixa escura atrás (tamanho fixo do texto todo) -> legível sobre o pôr-do-sol
+  const top=cy-blockH/2, bandY=top-fs*0.9, bandH=blockH+fs*1.8;
+  const g=ctx.createLinearGradient(0,bandY,0,bandY+bandH);
+  g.addColorStop(0,'rgba(18,12,8,0)'); g.addColorStop(0.5,'rgba(18,12,8,0.55)'); g.addColorStop(1,'rgba(18,12,8,0)');
+  ctx.fillStyle=g; ctx.fillRect(0,bandY,W,bandH);
+  // revela caractere por caractere pelas rows fixas
+  ctx.shadowColor='rgba(0,0,0,0.6)'; ctx.shadowBlur=9; ctx.shadowOffsetY=1;
+  ctx.fillStyle='rgba(255,249,238,0.98)';
+  const shown=Math.floor(c.shown); let acc=0, y=top+lh/2;
+  for(const r of rows){
+    let vis = shown>=acc+r.length ? r : (shown<=acc ? '' : r.slice(0, shown-acc));
+    if(vis) ctx.fillText(vis, cx, y);
+    acc+=r.length+1; y+=lh;                         // +1 ~ espaço consumido na quebra
+  }
+  ctx.restore();
+}
+
+/* ============================================================
+   PARTÍCULAS (pó de sonho / pólen no ar)
+   ============================================================ */
+const parts=[];
+function initParts(){ parts.length=0;
+  for(let i=0;i<46;i++) parts.push({x:Math.random(),y:Math.random(),
+    r:0.8+Math.random()*2.2, vy:-0.006-Math.random()*0.01, ph:Math.random()*TAU,
+    sw:0.1+Math.random()*0.3, amp:4+Math.random()*9, a:0.15+Math.random()*0.35}); }
+function drawParts(dt){
+  for(const p of parts){
+    p.y+=p.vy*dt; if(p.y<-0.05){p.y=1.05;p.x=Math.random();}
+    const x=p.x*W+Math.sin(S.t*p.sw+p.ph)*p.amp;
+    const y=p.y*H+Math.cos(S.t*p.sw*0.8+p.ph)*p.amp*0.6;
+    ctx.globalAlpha=p.a; ctx.fillStyle='#fff8ea';
+    ctx.beginPath(); ctx.arc(x,y,Math.max(0.8,p.r*relScale()),0,TAU); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+function paper(){
+  const g=ctx.createRadialGradient(W/2,H*0.42,H*0.25,W/2,H/2,H*0.85);
+  g.addColorStop(0,'rgba(0,0,0,0)'); g.addColorStop(1,'rgba(60,45,30,0.10)');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+}
+
+/* ============================================================
+   INPUT
+   ============================================================ */
+const btns={};
+let ptr={down:false,x:0,y:0,onText:false,lastY:0};
+function hit(name,px,py){const b=btns[name];if(!b)return false;return Math.hypot(px-b.x,py-b.y)<=b.r;}
+function down(px,py){
+  ptr.down=true;ptr.x=px;ptr.y=py;ptr.lastY=py;ptr.onText=false;
+  // rede de segurança: retoma a música em qualquer toque se ela parou
+  if(audio&&audio.paused&&!muted){ audio.play().catch(()=>{}); }
+  if(actx&&actx.state==='suspended'){ actx.resume(); }
+  if(S.phase==='start'){ if(hit('start',px,py))begin(); return; }
+  if(hit('mute',px,py)){ setMute(!muted); return; }
+  if(S.block&&S.block.done&&!S.block.noProceed&&hit('proceed',px,py)){ proceed(); return; }
+  if(S.block&&py<H*0.80){ ptr.onText=true; return; }
+  if(S.phase==='drive'){ S.driveHold=true; return; }
+  if(S.canWalk){
+    if(hit('left',px,py)){S.walkDir=-1;return;}
+    if(hit('right',px,py)){S.walkDir=1;return;}
+  }
+}
+function move(px,py){
+  if(!ptr.down)return;
+  if(ptr.onText&&S.block){ S.block.scroll=clamp(S.block.scroll-(py-ptr.lastY),0,S.block.maxScroll); ptr.lastY=py; }
+  else if(S.canWalk){
+    if(hit('left',px,py))S.walkDir=-1; else if(hit('right',px,py))S.walkDir=1; else S.walkDir=0;
+  }
+  ptr.x=px;ptr.y=py;
+}
+function up(){ ptr.down=false;ptr.onText=false;S.walkDir=0;S.driveHold=false; }
+cv.addEventListener('touchstart',e=>{e.preventDefault();const t=e.changedTouches[0],r=cv.getBoundingClientRect();down(t.clientX-r.left-PX,t.clientY-r.top-PY);},{passive:false});
+cv.addEventListener('touchmove',e=>{e.preventDefault();const t=e.changedTouches[0],r=cv.getBoundingClientRect();move(t.clientX-r.left-PX,t.clientY-r.top-PY);},{passive:false});
+cv.addEventListener('touchend',e=>{e.preventDefault();up();},{passive:false});
+cv.addEventListener('mousedown',e=>{const r=cv.getBoundingClientRect();down(e.clientX-r.left-PX,e.clientY-r.top-PY);});
+window.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();move(e.clientX-r.left-PX,e.clientY-r.top-PY);});
+window.addEventListener('mouseup',up);
+cv.addEventListener('wheel',e=>{if(S.block)S.block.scroll=clamp(S.block.scroll+e.deltaY,0,S.block.maxScroll);},{passive:true});
+window.addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a'){if(S.canWalk)S.walkDir=-1;}
+  else if(e.key==='ArrowRight'||e.key==='d'){if(S.canWalk)S.walkDir=1;}
+  else if(e.key===' '){ if(S.phase==='drive')S.driveHold=true; }
+  else if(e.key==='Enter'){ if(S.phase==='start')begin(); else if(S.block&&S.block.done&&!S.block.noProceed)proceed(); }
+});
+window.addEventListener('keyup',e=>{ if(['ArrowLeft','ArrowRight','a','d'].includes(e.key))S.walkDir=0; if(e.key===' ')S.driveHold=false; });
+function proceed(){ const b=S.block; if(!b)return; const cb=b.onProceed; clearBlock(); if(cb)cb(); }
+
+/* ============================================================
+   RENDER DE CADA CENA
+   ============================================================ */
+function drawGirassois(camX, rows){
+  // fileiras de girassóis, aterradas no chão (bgY) e balançando ao vento.
+  // fundo (r=0) = menores/mais altos; frente = maiores/mais baixos (desenhados por cima).
+  const NF=(ASSETS.girassois.frames)||6;
+  for(let r=0;r<rows;r++){
+    const depth=0.45+r*0.30;                  // parallax: frente rola mais
+    const th=H*(0.12+r*0.055);                // altura na tela por fileira
+    const gy=bgY(0.80+r*0.075);               // fileira ao fundo fica mais alta
+    const spacing=th*0.85;
+    const off=(-camX*depth)%spacing;
+    for(let x=off-spacing;x<W+spacing*1.5;x+=spacing){
+      const seed=Math.floor((x-off)/spacing)*7+r*97;
+      const fi=((seed*2654435761)>>>0)%NF;    // variante estável por posição
+      const sway=wind(x+seed*40)*8*(0.4+r*0.3);
+      SP.girassois.drawH(x+sway, gy, th, {frame:fi});
+    }
+  }
+}
+
+function renderStart(){
+  dreamSky('#c3d4e8','#eccf9a'); paper(); drawParts(fdt);
+  const sc=relScale();
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='rgba(48,38,30,0.9)'; ctx.font="italic 500 "+(blockFs()*1.15)+"px 'Cormorant Garamond',serif";
+  ctx.fillText('um sonho que eu tive com você', W*0.5, H*0.40);
+  const bw=Math.min(W*0.6,180*sc), bh=58*sc;
+  btns.start={x:W*0.5,y:H*0.52,r:Math.max(bw,bh)*0.5};
+  ctx.strokeStyle='rgba(48,38,30,0.6)'; ctx.lineWidth=1.6*sc;
+  ctx.beginPath(); ctx.ellipse(W*0.5,H*0.52,bw*0.5,bh*0.5,0,0,TAU); ctx.stroke();
+  ctx.fillStyle='rgba(48,38,30,0.92)'; ctx.font="600 "+(26*sc)+"px 'Caveat',cursive";
+  ctx.fillText('começar', W*0.5, H*0.52+1);
+}
+
+// tufo de mato escuro (silhueta) — usado no rodapé do drive pra dar velocidade
+function bushTuft(cx,by,w,h,seed){
+  const blades=5+((seed*7)&3);
+  ctx.beginPath();
+  for(let i=0;i<blades;i++){
+    const t=blades>1?i/(blades-1):0.5, bx=cx-w/2+t*w;
+    const bh=h*(0.55+0.45*hash(seed*11+i));
+    ctx.moveTo(bx-w*0.06,by); ctx.lineTo(bx+(hash(seed+i)-0.5)*w*0.25, by-bh); ctx.lineTo(bx+w*0.06,by);
+  }
+  ctx.fill();
+}
+function drawDriveForeground(){
+  // moitas correndo no rodapé -> velocidade. carro vai p/ ESQUERDA, então o mato corre p/ DIREITA
+  const by=H*1.03, sp=W*0.4, off=(S.scroll*1.6)%sp;
+  ctx.save(); ctx.fillStyle='rgba(20,28,18,0.95)';
+  for(let x=off-sp;x<W+sp;x+=sp){
+    const s=Math.floor((x-off)/sp);
+    bushTuft(x, by, W*0.24, H*(0.09+0.05*hash(s*5)), s);
+  }
+  ctx.restore();
+}
+// pista de terra que ROLA (dá o movimento do carro)
+function drawDirtRoad(){
+  const y0=bgY(0.76), h=H-y0+2;
+  const g=ctx.createLinearGradient(0,y0,0,H);
+  g.addColorStop(0,'#8a5636'); g.addColorStop(1,'#583320');
+  ctx.fillStyle=g; ctx.fillRect(0,y0,W,h);
+  // sulcos (rastro de pneu)
+  ctx.fillStyle='rgba(58,34,20,0.45)';
+  ctx.fillRect(0,y0+h*0.34,W,h*0.05); ctx.fillRect(0,y0+h*0.58,W,h*0.045);
+  // pedrinhas/manchas correndo pra DIREITA (inverso ao carro que vai p/ esquerda) = velocidade
+  const sp=Math.max(20,W*0.05), off=(S.scroll*1.6)%sp;
+  for(let x=off-sp;x<W+sp;x+=sp){
+    const s=Math.floor((x-off)/sp);
+    const sy=y0+h*(0.18+0.72*hash(s*3+1)), ss=Math.max(2,H*0.004+hash(s*7)*H*0.006);
+    ctx.fillStyle=hash(s*5)>0.5?'rgba(40,24,14,0.55)':'rgba(158,116,84,0.5)';
+    ctx.fillRect(x,sy,ss,ss*0.7);
+  }
+}
+function renderDrive(){
+  drawAnimBG('horizonte');            // céu/sol ao fundo (o horizonte já pronto)
+  drawDirtRoad();                     // pista de terra correndo por baixo
+  paper();
+  const moving=S.drive>15;            // só anima o grid do carro quando dirige
+  const x=W*0.5 + Math.sin(S.t*6)*(moving?1.2:0);
+  SP.carro.drawH(x, bgY(ROAD_FRAC), H*0.19, moving?{t:S.t}:{frame:0});
+  drawDriveForeground();
+  drawParts(fdt);
+  // instrução: aparece sempre que o carro está PARADO (início e quando solta)
+  if(S.drive<25){
+    const fs=clamp(W*0.062,20,30), y=H*0.40;
+    ctx.save();
+    ctx.globalAlpha=0.55+0.4*(0.5+0.5*Math.sin(S.t*3));
+    const g=ctx.createLinearGradient(0,y-fs*1.6,0,y+fs*1.6);
+    g.addColorStop(0,'rgba(18,12,8,0)'); g.addColorStop(0.5,'rgba(18,12,8,0.55)'); g.addColorStop(1,'rgba(18,12,8,0)');
+    ctx.fillStyle=g; ctx.fillRect(0,y-fs*1.6,W,fs*3.2);
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.shadowColor='rgba(0,0,0,0.6)'; ctx.shadowBlur=8;
+    ctx.fillStyle='rgba(255,249,238,0.98)';
+    ctx.font="600 "+fs+"px 'Caveat',cursive";
+    ctx.fillText('toque e segure pra dirigir', W*0.5, y);
+    ctx.restore();
+  }
+}
+
+function renderChegada(){
+  drawScrollBG('campo', 0, 1);                 // campo parado
+  paper();
+  const A=S.arrive;
+  SP.chale.drawH(W*0.62, bgY(0.86), H*0.22, {});
+  if(A.step===0){
+    // carro estacionado com a família DENTRO (chegaram) — nada de gente fora
+    SP.carro.drawH(W*0.34, bgY(CAMPO_GROUND), H*0.15, {frame:0});
+  } else {
+    // já desembarcaram: as crianças andam e entram na casa; o pai fica parado
+    const p=clamp(A.t/2.6,0,1);
+    const mx=lerp(W*0.34, W*0.62, ease(p)), ma=1-clamp((p-0.75)/0.25,0,1);
+    SP.meninas_anda.drawH(mx, bgY(CAMPO_GROUND), H*0.08, {t:S.t, alpha:ma});
+    SP.pai_anda.drawH(W*0.24, bgY(CAMPO_GROUND), H*0.11, {frame:5, flip:false});
+  }
+  drawParts(fdt);
+}
+
+function renderCampo(){
+  drawScrollBG('campo', S.scroll, 0.55);       // campo rola em parallax
+  paper();
+  // chalé no início; rola pra fora (mais rápido que o fundo) conforme anda; aterrado no campo
+  const chX=W*0.5 - S.scroll*0.9;
+  if(chX>-W*0.6) SP.chale.drawH(chX, bgY(0.88), H*0.22, {});
+  const hand = !!(S.meet && S.meet.hand);   // fim: os dois de mãos dadas
+  // ela à frente quando revelada — MENOR que o pai; trava de distância (não colide)
+  if(S.she.revealed && !hand){
+    const sx=clamp(W*0.5 + (S.she.x - S.paiX)*0.7, W*0.5+W*0.17, W*0.92);
+    if(!S.she.turned){
+      SP.ela_idle.drawH(sx, bgY(0.93), H*0.105, {t:S.t});
+    } else {
+      const tf=clamp(S.she.turnT*8,0,(ASSETS.ela_vira.frames-1));
+      SP.ela_vira.drawH(sx, bgY(0.93), H*0.105, {frame:Math.floor(tf)});
+    }
+  }
+  if(hand){
+    // cena final: o casal de mãos dadas, centralizado
+    SP.maos_dadas.drawH(W*0.5, bgY(CAMPO_GROUND), H*0.155, {t:S.t});
+  } else {
+    // pai (jogador) — sprite olha p/ DIREITA -> flip só p/ esquerda; frame 5 = de pé
+    const px=W*0.5, py=bgY(CAMPO_GROUND), th=H*0.12;
+    if(S.paiMoving) SP.pai_anda.drawH(px,py,th,{t:S.t,flip:S.paiDir<0});
+    else SP.pai_anda.drawH(px,py+Math.sin(S.t*2)*1.5,th,{frame:5,flip:false});
+  }
+  // franja de girassóis na frente, balançando (a brisa) — só os topos aparecem
+  const NF=ASSETS.girassois.frames||6, fth=H*0.15, fgy=bgY(1.16), fsp=fth*0.95;
+  const foff=(-S.scroll*1.15)%fsp;
+  for(let x=foff-fsp;x<W+fsp;x+=fsp){
+    const s=Math.floor((x-foff)/fsp);
+    SP.girassois.drawH(x+wind(x+s*40)*8, fgy, fth, {frame:((s*2654435761)>>>0)%NF});
+  }
+  drawParts(fdt);
+}
+
+/* ============================================================
+   UI
+   ============================================================ */
+function drawUI(){
+  const sc=relScale();
+  btns.mute={x:W-26*sc-10,y:30*sc+10,r:22*sc};
+  ctx.save(); ctx.globalAlpha=0.5; ctx.font=(20*sc)+"px serif";
+  ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle='rgba(40,32,26,0.85)';
+  ctx.fillText(muted?'🔇':'🔊',btns.mute.x,btns.mute.y); ctx.restore();
+  if(S.phase==='start')return;
+  // botões andar (só no campo)
+  if(S.canWalk){
+    const by=H-38*sc, r=29*sc;
+    btns.left={x:40*sc+12,y:by,r}; btns.right={x:W-40*sc-12,y:by,r};
+    [['left',-1],['right',1]].forEach(([k,d])=>{
+      const b=btns[k], pr=(S.walkDir===d);
+      ctx.save(); ctx.globalAlpha=pr?0.95:0.7;
+      // contorno circular dourado sutil (com leve brilho)
+      ctx.shadowColor='rgba(240,200,120,0.6)'; ctx.shadowBlur=pr?10*sc:6*sc;
+      ctx.strokeStyle=pr?'rgba(245,210,130,0.95)':'rgba(232,196,116,0.8)'; ctx.lineWidth=1.8*sc;
+      ctx.beginPath(); ctx.arc(b.x,b.y,r,0,TAU); ctx.stroke();
+      ctx.shadowBlur=0;
+      // seta (chevron) dourada
+      ctx.strokeStyle=pr?'rgba(250,222,150,0.98)':'rgba(238,206,132,0.85)';
+      ctx.lineWidth=2.6*sc; ctx.lineCap='round'; ctx.lineJoin='round';
+      ctx.beginPath(); ctx.moveTo(b.x+d*6*sc,b.y-8*sc); ctx.lineTo(b.x-d*6*sc,b.y); ctx.lineTo(b.x+d*6*sc,b.y+8*sc);
+      ctx.stroke(); ctx.restore();
+    });
+  } else { btns.left=null; btns.right=null; }
+}
+
+/* ============================================================
+   UPDATE
+   ============================================================ */
+function update(dt){
+  S.t+=dt; doFade(dt);
+  // caption: máquina de escrever (letra por letra, sem pressa) -> segura -> some -> próxima
+  if(S.caption){ const c=S.caption; const line=c.lines[c.i]||'', last=(c.i>=c.lines.length-1);
+    const CPS=14;                                   // velocidade da digitação (devagar)
+    if(c.shown<line.length){                         // digitando
+      c.shown=Math.min(line.length, c.shown+CPS*dt);
+      c.alpha=Math.min(1, c.alpha+dt*4);
+    } else {                                         // digitou tudo -> segura -> some
+      c.hold+=dt;
+      const HOLD=clamp(2.0+line.length*0.02, 2.5, 6);
+      if(last&&c.persist){ c.alpha=1; }
+      else if(c.hold>HOLD){ c.alpha-=dt*1.5;
+        if(c.alpha<=0){ c.i++; c.shown=0; c.hold=0; c.alpha=0; if(c.i>=c.lines.length)S.caption=null; }
+      }
+    }
+  }
+  // bloco: máquina de escrever
+  if(S.block&&!S.block.done){ S.block.shown+=dt*20;
+    if(S.block.shown>=S.block.total){S.block.shown=S.block.total;S.block.done=true;} }
+
+  switch(S.phase){
+    case 'drive':{
+      // segurar = anda; solta = PARA (simples). fica parado quando não dirige.
+      const target=S.driveHold?150:0;
+      S.drive=lerp(S.drive,target,1-Math.pow(0.001,dt));
+      S.scroll+=S.drive*dt;
+      if(S.scroll>30&&!S._capDrive){ S._capDrive=true; showCaption('estrada'); }
+      if(S.scroll>=1500){ S.phase='drive_end';
+        toFade(()=>{ S.phase='chegada'; S.arrive.t=0; S.arrive.step=0; showCaption('chegada'); }); }
+      break;}
+    case 'chegada':{
+      const A=S.arrive; A.t+=dt;
+      // step0: carro estacionado com a família DENTRO -> fade -> step1
+      if(A.step===0 && A.t>2.6 && !A._fading){ A._fading=true;
+        toFade(()=>{ A.step=1; A.t=0; A._fading=false; }); }
+      // step1: já desembarcaram; crianças entram na casa, pai fica -> campo
+      else if(A.step===1 && A.t>3.2){
+        S.phase='campo'; S.canWalk=true; S.paiX=0; S.anchor=0; S.scroll=0; S.she.x=D_ELA;
+      }
+      break;}
+    case 'campo':{
+      if(S.canWalk&&S.walkDir!==0){
+        S.paiX+=S.walkDir*WALK_SPEED*dt; if(S.paiX<0)S.paiX=0;
+        S.scroll=S.paiX; S.paiDir=S.walkDir>0?1:-1; S.paiMoving=true;
+      } else S.paiMoving=false;
+      // legendas espalhadas pelo caminho — uma SÓ começa quando a anterior termina
+      // (nunca atropela: se ainda tem texto na tela, o próximo gatilho espera)
+      if(!S.caption){
+        if(S.paiX>150&&!S._c1){S._c1=true;showCaption('campo1');}
+        else if(S.paiX>430&&!S._c3){S._c3=true;showCaption('campo3');}
+        else if(S.paiX>700&&!S._c4){S._c4=true;showCaption('campo4');}
+        else if(S.paiX>950&&!S._c2){S._c2=true;showCaption('campo2');}
+      }
+      // revela ela ao longe
+      if(S.paiX>D_ELA-400&&!S.she.revealed){ S.she.revealed=true; }
+      // encontrou ela: PARA aqui; a cena só começa quando o texto do momento acabar
+      if(S.paiX>=D_ELA-180){
+        S.paiX=D_ELA-180; S.scroll=S.paiX; S.canWalk=false; S.walkDir=0; S.paiMoving=false;
+        if(!S.caption && S._c2){ S.phase='meet'; S.meet={step:0}; }   // espera acabar a legenda
+      }
+      break;}
+    case 'meet':{
+      const M=S.meet;
+      if(M.step===0){ showCaption('elaFala'); M.step=1; }               // parado, vendo ela; texto 1
+      else if(M.step===1){ if(!S.caption){ S.she.turned=true; S.she.turnT=0; M.step=2; } } // texto cessa -> ela vira
+      else if(M.step===2){ S.she.turnT+=dt; if(S.she.turnT>1.6){ showCaption('viraFala',true); M.step=3; } } // virou -> texto 2 (persiste no fim)
+      else if(M.step===3){ S.she.turnT+=dt;
+        // depois de parte do texto, o boneco anda sozinho até perto (sem colidir)
+        if(S.caption && S.caption.i>=2 && !M.walk){ M.walk=true; M.tx=D_ELA-110; }
+        if(M.walk && !M.hand){
+          if(S.paiX<M.tx-0.5){ S.paiX=Math.min(M.tx,S.paiX+WALK_SPEED*0.62*dt); S.scroll=S.paiX; S.paiDir=1; S.paiMoving=true; }
+          else S.paiMoving=false;
+        }
+        // última fala -> fade suave -> os dois de MÃOS DADAS (cena final)
+        if(S.caption && S.caption.i>=S.caption.lines.length-1 && !M.handFading){
+          M.handFading=true; toFade(()=>{ M.hand=true; S.paiMoving=false; });
+        }
+      }
+      break;}
+  }
+}
+
+/* ============================================================
+   RENDER
+   ============================================================ */
+function render(){
+  if(S.phase==='start'){ renderStart(); drawUI(); return; }
+  if(S.phase==='drive'||S.phase==='drive_end') renderDrive();
+  else if(S.phase==='chegada') renderChegada();
+  else renderCampo();
+  if(S.caption) drawCaption();
+  if(S.block) drawBlock();
+  drawUI();
+  // fade branco de transição
+  if(S.fade>0){ ctx.save(); ctx.globalAlpha=S.fade; ctx.fillStyle='#fdf7ea'; ctx.fillRect(0,0,W,H); ctx.restore(); }
+}
+
+// preenche a janela inteira com o fundo da cena, borrado e escuro (laterais no PC)
+function drawBleed(){
+  ctx.fillStyle='#140f0a'; ctx.fillRect(0,0,winW,winH);
+  let img=null,iw=0,ih=0,sxf=0;
+  if(S.phase==='drive'||S.phase==='drive_end'){ const sp=SP.horizonte; if(sp&&sp.ok){img=sp.img;iw=sp.fw;ih=sp.fh;sxf=sp.frameAt(S.t)*sp.fw;} }
+  else if(S.phase!=='start'){ const sp=BG.campo; if(sp&&sp.ok){img=sp.img;iw=sp.img.naturalWidth;ih=sp.img.naturalHeight;} }
+  if(img){
+    const scale=Math.max(winW/iw, winH/ih), dw=iw*scale, dh=ih*scale;
+    ctx.save(); ctx.filter='blur(26px) brightness(0.55)';
+    ctx.drawImage(img, sxf,0,iw,ih, (winW-dw)/2,(winH-dh)/2, dw,dh);
+    ctx.restore();
+    ctx.fillStyle='rgba(15,10,7,0.4)'; ctx.fillRect(0,0,winW,winH);
+  }
+}
+let last=performance.now(), fdt=0.016;
+function frame(now){ let dt=(now-last)/1000; last=now; if(dt>0.05)dt=0.05; fdt=dt;
+  update(dt);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  if(PX>0||PY>0) drawBleed();
+  ctx.save();
+  ctx.setTransform(DPR,0,0,DPR, PX*DPR, PY*DPR);   // desenha no palco
+  ctx.beginPath(); ctx.rect(0,0,W,H); ctx.clip();
+  render();
+  ctx.restore();
+  requestAnimationFrame(frame);
+}
+
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,2.5);
+  winW=window.innerWidth; winH=window.innerHeight;
+  // palco RETRATO centralizado. canvas ocupa a janela toda; o jogo desenha no palco
+  // e as laterais (no PC) recebem o fundo borrado (drawBleed).
+  const aspect=clamp(winW/winH, 0.42, 0.60);
+  let sw,sh;
+  if(winW/winH > aspect){ sh=winH; sw=Math.round(sh*aspect); }
+  else { sw=winW; sh=Math.round(sw/aspect); }
+  W=sw; H=sh; PX=Math.round((winW-W)/2); PY=Math.round((winH-H)/2);
+  cv.width=winW*DPR; cv.height=winH*DPR;
+  cv.style.width=winW+'px'; cv.style.height=winH+'px';
+  cv.style.left='0px'; cv.style.top='0px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  if(S.block) wrapBlock();
+}
+window.addEventListener('resize',resize);
+window.addEventListener('orientationchange',()=>setTimeout(resize,200));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(audio&&audio.paused&&!muted)audio.play().catch(()=>{});if(actx&&actx.state==='suspended')actx.resume();}});
+resize(); initParts(); last=performance.now(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
