@@ -649,7 +649,7 @@ function update(dt){
   S.t+=dt; doFade(dt);
   // caption: máquina de escrever (letra por letra, sem pressa) -> segura -> some -> próxima
   if(S.caption){ const c=S.caption; const line=c.lines[c.i]||'', last=(c.i>=c.lines.length-1);
-    const CPS=14;                                   // velocidade da digitação (devagar)
+    const CPS=20;                                   // velocidade da digitação (um pouquinho mais rápida)
     if(c.shown<line.length){                         // digitando
       c.shown=Math.min(line.length, c.shown+CPS*dt);
       c.alpha=Math.min(1, c.alpha+dt*4);
